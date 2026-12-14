@@ -351,6 +351,8 @@ public class ResourceHttpRequestHandlerTests {
 		testInvalidPath("../testsecret/secret.txt", handler);
 		testInvalidPath("test/../../testsecret/secret.txt", handler);
 		testInvalidPath(":/../../testsecret/secret.txt", handler);
+		testInvalidPath("web-inf/web.xml", handler);
+		testInvalidPath("Meta-Inf/MANIFEST.MF", handler);
 
 		Resource location = new UrlResource(getClass().getResource("./test/"));
 		this.handler.setLocations(Collections.singletonList(location));
@@ -364,6 +366,35 @@ public class ResourceHttpRequestHandlerTests {
 		testInvalidPath("/../.." + secretPath, handler);
 		testInvalidPath("/%2E%2E/testsecret/secret.txt", handler);
 		testInvalidPath("/%2E%2E/testsecret/secret.txt", handler);
+	}
+
+	@Test  // CVE-2026-41843
+	public void testInvalidPathWithCaseInsensitiveProtectedDirectory() throws Exception {
+
+		// Use mock ResourceResolver: i.e. we're only testing upfront validations...
+
+		Resource resource = mock(Resource.class);
+		given(resource.getFilename()).willThrow(new AssertionError("Resource should not be resolved"));
+		given(resource.getInputStream()).willThrow(new AssertionError("Resource should not be resolved"));
+		ResourceResolver resolver = mock(ResourceResolver.class);
+		given(resolver.resolveResource(any(), any(), any(), any())).willReturn(resource);
+
+		ResourceHttpRequestHandler handler = new ResourceHttpRequestHandler();
+		handler.setLocations(Collections.singletonList(new ClassPathResource("test/", getClass())));
+		handler.setResourceResolvers(Collections.singletonList(resolver));
+		handler.setServletContext(new TestServletContext());
+		handler.afterPropertiesSet();
+
+		// On case-insensitive file systems these reach the same files as "WEB-INF" / "META-INF"
+		testInvalidPath("web-inf/web.xml", handler);
+		testInvalidPath("/web-inf/web.xml", handler);
+		testInvalidPath("Web-Inf/web.xml", handler);
+		testInvalidPath("meta-inf/MANIFEST.MF", handler);
+		testInvalidPath("/Meta-Inf/MANIFEST.MF", handler);
+
+		// ... and encoded variants
+		testInvalidPath("%77eb-inf/web.xml", handler);
+		testInvalidPath("%6Deta-inf/MANIFEST.MF", handler);
 	}
 
 	@ParameterizedTest  // gh-33689

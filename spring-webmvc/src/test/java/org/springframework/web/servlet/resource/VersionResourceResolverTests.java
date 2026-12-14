@@ -30,6 +30,7 @@ import org.springframework.core.io.Resource;
 import org.springframework.web.testfixture.servlet.MockHttpServletRequest;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -117,6 +118,97 @@ public class VersionResourceResolverTests {
 		verify(this.versionStrategy, times(1)).removeVersion(versionFile, version);
 	}
 
+	@Test // gh-36698
+	public void resolveResourceIgnoresBlankPathAfterVersionRemoved() throws Exception {
+		String versionFile = "bar-version.css";
+		String version = "version";
+		given(this.chain.resolveResource(null, versionFile, this.locations)).willReturn(null);
+		given(this.versionStrategy.extractVersion(versionFile)).willReturn(version);
+		given(this.versionStrategy.removeVersion(versionFile, version)).willReturn("");
+
+		this.resolver.setStrategyMap(Collections.singletonMap("/**", this.versionStrategy));
+		Resource actual = this.resolver.resolveResourceInternal(null, versionFile, this.locations, this.chain);
+		assertThat((Object) actual).isNull();
+		verify(this.chain, never()).resolveResource(null, "", this.locations);
+	}
+
+	@Test // gh-36698
+	public void resolveResourceIgnoresTraversalPathAfterVersionRemoved() throws Exception {
+		String versionFile = "bar-version.css";
+		String version = "version";
+		given(this.chain.resolveResource(null, versionFile, this.locations)).willReturn(null);
+		given(this.versionStrategy.extractVersion(versionFile)).willReturn(version);
+		given(this.versionStrategy.removeVersion(versionFile, version)).willReturn("../../secret.css");
+
+		this.resolver.setStrategyMap(Collections.singletonMap("/**", this.versionStrategy));
+		Resource actual = this.resolver.resolveResourceInternal(null, versionFile, this.locations, this.chain);
+		assertThat((Object) actual).isNull();
+		verify(this.chain, never()).resolveResource(null, "../../secret.css", this.locations);
+	}
+
+	@Test
+	public void resolveResourceIgnoresEncodedTraversalPathAfterVersionRemoved() throws Exception {
+		String versionFile = "bar-version.css";
+		String version = "version";
+		String encodedTraversal = "%2e%2e/secret.css";
+		given(this.chain.resolveResource(null, versionFile, this.locations)).willReturn(null);
+		given(this.versionStrategy.extractVersion(versionFile)).willReturn(version);
+		given(this.versionStrategy.removeVersion(versionFile, version)).willReturn(encodedTraversal);
+
+		this.resolver.setStrategyMap(Collections.singletonMap("/**", this.versionStrategy));
+		Resource actual = this.resolver.resolveResourceInternal(null, versionFile, this.locations, this.chain);
+		assertThat((Object) actual).isNull();
+		verify(this.chain, never()).resolveResource(null, encodedTraversal, this.locations);
+	}
+
+	@Test
+	public void resolveResourceIgnoresEncodedWebInfPathAfterVersionRemoved() throws Exception {
+		String versionFile = "bar-version.css";
+		String version = "version";
+		given(this.chain.resolveResource(null, versionFile, this.locations)).willReturn(null);
+		given(this.versionStrategy.extractVersion(versionFile)).willReturn(version);
+		given(this.versionStrategy.removeVersion(versionFile, version)).willReturn("%57EB-INF/web.xml");
+
+		this.resolver.setStrategyMap(Collections.singletonMap("/**", this.versionStrategy));
+		Resource actual = this.resolver.resolveResourceInternal(null, versionFile, this.locations, this.chain);
+		assertThat((Object) actual).isNull();
+		verify(this.chain, never()).resolveResource(null, "%57EB-INF/web.xml", this.locations);
+	}
+
+	@Test
+	public void resolveResourceIgnoresLowerCaseMetaInfPathAfterVersionRemoved() throws Exception {
+		String versionFile = "bar-version.css";
+		String version = "version";
+		given(this.chain.resolveResource(null, versionFile, this.locations)).willReturn(null);
+		given(this.versionStrategy.extractVersion(versionFile)).willReturn(version);
+		given(this.versionStrategy.removeVersion(versionFile, version)).willReturn("meta-inf/secret.css");
+
+		this.resolver.setStrategyMap(Collections.singletonMap("/**", this.versionStrategy));
+		Resource actual = this.resolver.resolveResourceInternal(null, versionFile, this.locations, this.chain);
+		assertThat((Object) actual).isNull();
+		verify(this.chain, never()).resolveResource(null, "meta-inf/secret.css", this.locations);
+	}
+
+	@Test // gh-36698
+	public void resolveResourceDoesNotSynthesizeTraversalPathFromRepeatedVersion() throws Exception {
+		// The request path holds no "../" of its own, so it clears the resource handler's
+		// checks, but removing *every* occurrence of the candidate version would turn it
+		// into "../../secret.css", a path that escapes the configured locations.
+		String versionFile = "..-sha/..-sha/secret-sha.css";
+		String singleRemoval = "..-sha/..-sha/secret.css";
+		String traversal = "../../secret.css";
+		given(this.chain.resolveResource(null, versionFile, this.locations)).willReturn(null);
+		given(this.chain.resolveResource(null, singleRemoval, this.locations)).willReturn(null);
+
+		this.resolver.setStrategyMap(Collections.singletonMap("/**", new ContentVersionStrategy()));
+		Resource actual = this.resolver.resolveResourceInternal(null, versionFile, this.locations, this.chain);
+		assertThat((Object) actual).isNull();
+		// Only the LAST version occurrence is removed, so the escaping path is never built...
+		verify(this.chain, never()).resolveResource(null, traversal, this.locations);
+		// ...and the de-versioned path that IS forwarded keeps the literal ".."-prefixed segments.
+		verify(this.chain, times(1)).resolveResource(null, singleRemoval, this.locations);
+	}
+
 	@Test
 	public void resolveResourceVersionDoesNotMatch() throws Exception {
 		String versionFile = "bar-version.css";
@@ -155,6 +247,43 @@ public class VersionResourceResolverTests {
 		verify(this.versionStrategy, times(1)).getResourceVersion(expected);
 		assertThat(actual).isInstanceOf(HttpResource.class);
 		assertThat(((HttpResource)actual).getResponseHeaders().getETag()).isEqualTo("W/\"" + version + "\"");
+	}
+
+	@Test  // CVE-2026-41843
+	public void resolveResourceWithTraversalSynthesizedByVersionRemoval() throws Exception {
+		// "-sha" occurs twice; deleting *every* occurrence turns this into "../testsecret/secret.txt"
+		String versionFile = ".-sha.-sha/testsecret/secret";
+		String traversalPath = "../testsecret/secret";
+		ContentVersionStrategy strategy = new ContentVersionStrategy();
+
+		// The exploit itself: the version is extracted, and removing it must not synthesize "../"
+		assertThat(strategy.extractVersion(versionFile)).isEqualTo("sha");
+		assertThat(strategy.removeVersion(versionFile, "sha")).doesNotContain("../");
+
+		given(this.chain.resolveResource(any(), any(), any())).willReturn(null);
+
+		this.resolver.setStrategyMap(Collections.singletonMap("/**", strategy));
+		Resource actual = this.resolver.resolveResourceInternal(null, versionFile, this.locations, this.chain);
+
+		assertThat((Object) actual).isNull();
+		// The traversal path must never reach the rest of the chain
+		verify(this.chain, never()).resolveResource(null, traversalPath, this.locations);
+	}
+
+	@Test  // CVE-2026-41843
+	public void resolveResourceIgnoresProtectedDirectoryAfterVersionRemoved() throws Exception {
+		String versionFile = "bar-version.css";
+		String version = "version";
+		String protectedPath = "web-inf/web.xml";
+		given(this.chain.resolveResource(null, versionFile, this.locations)).willReturn(null);
+		given(this.versionStrategy.extractVersion(versionFile)).willReturn(version);
+		given(this.versionStrategy.removeVersion(versionFile, version)).willReturn(protectedPath);
+
+		this.resolver.setStrategyMap(Collections.singletonMap("/**", this.versionStrategy));
+		Resource actual = this.resolver.resolveResourceInternal(null, versionFile, this.locations, this.chain);
+
+		assertThat((Object) actual).isNull();
+		verify(this.chain, never()).resolveResource(null, protectedPath, this.locations);
 	}
 
 	@Test
